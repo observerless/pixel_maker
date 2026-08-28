@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>ToDoTchi 픽셀 메이커</title>
+    
+    <link href="https://cdn.jsdelivr.net/npm/galmuri@latest/dist/galmuri.css" rel="stylesheet">
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        * { box-sizing: border-box; font-family: 'Galmuri11', monospace; user-select: none; }
+        body { margin: 0; padding: 20px; background-color: #222; color: #e5e5e5; display: flex; flex-direction: column; align-items: center; touch-action: manipulation; }
+        
+        .header { text-align: center; margin-bottom: 20px; }
+        .header h1 { margin: 0 0 10px 0; color: #a1b590; }
+        .header p { margin: 0; font-size: 14px; opacity: 0.8; line-height: 1.6; }
+
+        .workspace { display: flex; gap: 30px; flex-wrap: wrap; justify-content: center; }
+        
+        /* 캔버스 터치 시 화면 스크롤 방지 */
+        .canvas-container { position: relative; display: inline-block; background-color: #8fa07d; border: 4px solid #2c3524; touch-action: none; }
+        
+        /* 24x24 그리드 캔버스 */
+        .canvas-grid { display: grid; grid-template-columns: repeat(24, 1fr); grid-template-rows: repeat(24, 1fr); width: 480px; height: 480px; }
+        @media (max-width: 600px) { .canvas-grid { width: 320px; height: 320px; } }
+
+        .cell { width: 100%; height: 100%; }
+        .grid-lines-on .cell { border-right: 1px solid rgba(0,0,0,0.1); border-bottom: 1px solid rgba(0,0,0,0.1); }
+        .grid-lines-on .cell:nth-child(24n) { border-right: none; }
+        .grid-lines-on .cell:nth-last-child(-n+24) { border-bottom: none; }
+
+        /* 중앙 10x10 가이드라인 */
+        .center-guide {
+            position: absolute;
+            top: calc((100% / 24) * 7);
+            left: calc((100% / 24) * 7);
+            width: calc((100% / 24) * 10);
+            height: calc((100% / 24) * 10);
+            border: 2px dashed rgba(255, 255, 255, 0.6);
+            pointer-events: none; /* 그리기 방해 안 됨 */
+            z-index: 10;
+        }
+
+        .controls { display: flex; flex-direction: column; gap: 15px; width: 100%; max-width: 400px; }
+        
+        .panel { background: #333; padding: 15px; border-radius: 8px; border: 2px solid #555; }
+        .panel-title { font-size: 14px; font-weight: bold; margin-bottom: 10px; color: #a1b590; }
+
+        .tool-btn { padding: 10px; font-size: 14px; background: #444; color: #fff; border: 2px solid #666; border-radius: 4px; cursor: pointer; text-align: center; display: flex; align-items: center; justify-content: center; gap: 8px; flex: 1; transition: 0.1s; }
+        .tool-btn.active { background: #54a0ff; border-color: #2e86de; font-weight: bold; }
+        .tool-btn:active { transform: scale(0.95); }
+        .tool-row { display: flex; gap: 10px; margin-bottom: 10px; }
+
+        .color-box { width: 20px; height: 20px; border: 2px solid #fff; border-radius: 2px; }
+
+        textarea { width: 100%; height: 200px; background: #1e1e1e; color: #a1b590; padding: 10px; border: 2px solid #555; border-radius: 4px; font-family: monospace; font-size: 13px; resize: vertical; }
+        
+        .btn-copy { background: #a1b590; color: #1f2d18; font-weight: bold; padding: 12px; border: none; border-radius: 4px; cursor: pointer; width: 100%; font-size: 16px; margin-top: 10px; transition: 0.2s; }
+        .btn-copy:active { transform: scale(0.98); background: #8fa07d; }
+
+        .preview-box { display: flex; justify-content: center; align-items: center; padding: 20px; background: #8fa07d; border: 4px solid #2c3524; border-radius: 8px; width: fit-content; margin: 0 auto 15px auto;}
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        const GRID_SIZE = 24;
+        const PREVIEW_BG = '#8fa07d'; // 게임의 오전 배경색 기준
+        const PREVIEW_PX = '#2c3524'; // 게임의 오전 픽셀색 기준
+
+        const App = () => {
+            // 0: 비어있음, 1: 픽셀(px), 2: 배경색(bg)
+            const [grid, setGrid] = useState(Array(GRID_SIZE).fill().map(() => Array(GRID_SIZE).fill(0)));
+            const [selectedTool, setSelectedTool] = useState(1); // 1: px, 2: bg, 0: 지우개
+            const [showGridLines, setShowGridLines] = useState(true);
+            const [showCenterGuide, setShowCenterGuide] = useState(true); // 가이드라인 토글
+            const [generatedCode, setGeneratedCode] = useState('');
+            
+            const isDrawing = useRef(false);
+            const canvasRef = useRef(null);
+
+            // 셀 색상 렌더링용 함수
+            const getCellColor = (val) => {
+                if (val === 1) return PREVIEW_PX;
+                if (val === 2) return PREVIEW_BG;
+                return 'transparent';
+            };
+
+            // 그리드를 코드로 변환하는 알고리즘
+            const generateReactCode = () => {
+                let codeLines = [];
+                
+                for (let y = 0; y < GRID_SIZE; y++) {
+                    let startX = -1;
+                    let currentColor = 0;
+
+                    for (let x = 0; x <= GRID_SIZE; x++) {
+                        const cellColor = x < GRID_SIZE ? grid[y][x] : 0; 
+
+                        if (cellColor !== currentColor) {
+                            if (currentColor !== 0) {
+                                const width = x - startX;
+                                const fillAttr = currentColor === 1 ? '' : ' fill={bg}';
+                                
+                                if (width === 1) {
+                                    codeLines.push(`<rect x="${startX}" y="${y}" width="1" height="1"${fillAttr} />`);
+                                } else {
+                                    codeLines.push(`<rect x="${startX}" y="${y}" width="${width}" height="1"${fillAttr} />`);
+                                }
+                            }
+                            currentColor = cellColor;
+                            startX = x;
+                        }
+                    }
+                }
+
+                if (codeLines.length === 0) {
+                    setGeneratedCode('<g>\n  {/* 도트가 없습니다 */}\n</g>');
+                    return;
+                }
+
+                const finalCode = `<g>\n  ${codeLines.join('\n  ')}\n</g>`;
+                setGeneratedCode(finalCode);
+            };
+
+            useEffect(() => {
+                generateReactCode();
+            }, [grid]);
+
+            const paint = (x, y) => {
+                if (x < 0 || x >= GRID_SIZE || y < 0 || y >= GRID_SIZE) return;
+                setGrid(prev => {
+                    if (prev[y][x] === selectedTool) return prev;
+                    const newGrid = prev.map(row => [...row]);
+                    newGrid[y][x] = selectedTool;
+                    return newGrid;
+                });
+            };
+
+            // 모바일 터치 및 마우스 이벤트 통합 처리
+            const handleStart = (e) => {
+                isDrawing.current = true;
+                const clientX = e.type.includes('mouse') ? e.clientX : e.touches[0].clientX;
+                const clientY = e.type.includes('mouse') ? e.clientY : e.touches[0].clientY;
+                handleMoveCoordinates(clientX, clientY);
+            };
+
+            const handleMove = (e) => {
+                if (!isDrawing.current) return;
+                // 모바일에서 스크롤 방지
+                if (e.cancelable) e.preventDefault(); 
+                
+                const clientX = e.type.includes('mouse') ? e.clientX : e.touches[0].clientX;
+                const clientY = e.type.includes('mouse') ? e.clientY : e.touches[0].clientY;
+                handleMoveCoordinates(clientX, clientY);
+            };
+
+            const handleEnd = () => {
+                isDrawing.current = false;
+            };
+
+            const handleMoveCoordinates = (clientX, clientY) => {
+                if (!canvasRef.current) return;
+                const rect = canvasRef.current.getBoundingClientRect();
+                const scaleX = canvasRef.current.offsetWidth / GRID_SIZE;
+                const scaleY = canvasRef.current.offsetHeight / GRID_SIZE;
+                
+                const x = Math.floor((clientX - rect.left) / scaleX);
+                const y = Math.floor((clientY - rect.top) / scaleY);
+                
+                paint(x, y);
+            };
+
+            // 패시브 이벤트 방지를 위한 useEffect (모바일 스크롤 완벽 차단)
+            useEffect(() => {
+                const canvas = canvasRef.current;
+                const preventScroll = (e) => {
+                    if (isDrawing.current) e.preventDefault();
+                };
+                if (canvas) {
+                    canvas.addEventListener('touchmove', preventScroll, { passive: false });
+                }
+                return () => {
+                    if (canvas) {
+                        canvas.removeEventListener('touchmove', preventScroll);
+                    }
+                };
+            }, []);
+
+            const copyToClipboard = () => {
+                navigator.clipboard.writeText(generatedCode).then(() => {
+                    alert('코드가 클립보드에 복사되었습니다!\n게임 코드의 renderCharacter 함수 안에 붙여넣으세요.');
+                });
+            };
+
+            const clearGrid = () => {
+                                 setGrid(Array(GRID_SIZE).fill().map(() => Array(GRID_SIZE).fill(0)));            };
+
+            return (
+                <div>
+                    <div className="header">
+                        <h1>👾 픽셀 아트 투 코드 변환기</h1>
+                        <p>캔버스에 도트를 찍으면 ToDoTchi 게임에 바로 적용할 수 있는 코드로 변환됩니다.<br/>모바일에서도 터치로 그림을 그릴 수 있습니다!</p>
+                    </div>
+
+                    <div className="workspace">
+                        {/* 캔버스 영역 */}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                            <div className={`canvas-container ${showGridLines ? 'grid-lines-on' : ''}`} 
+                                 ref={canvasRef}
+                                 onMouseDown={handleStart}
+                                 onMouseMove={handleMove}
+                                 onMouseUp={handleEnd}
+                                 onMouseLeave={handleEnd}
+                                 onTouchStart={handleStart}
+                                 onTouchMove={handleMove}
+                                 onTouchEnd={handleEnd}
+                                 onTouchCancel={handleEnd}>
+                                
+                                {/* 중앙 10x10 가이드라인 */}
+                                {showCenterGuide && <div className="center-guide" />}
+
+                                <div className="canvas-grid">
+                                    {grid.map((row, y) => row.map((cell, x) => (
+                                        <div key={`${x}-${y}`} className="cell" style={{ backgroundColor: getCellColor(cell) }} />
+                                    )))}
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* 컨트롤 패널 영역 */}
+                        <div className="controls">
+                            <div className="panel">
+                                <div className="panel-title">그리기 도구</div>
+                                <div className="tool-row">
+                                    <div className={`tool-btn ${selectedTool === 1 ? 'active' : ''}`} onClick={() => setSelectedTool(1)}>
+                                        <div className="color-box" style={{ background: PREVIEW_PX, borderColor: '#fff' }}></div>
+                                        기본 색상(px)
+                                    </div>
+                                    <div className={`tool-btn ${selectedTool === 2 ? 'active' : ''}`} onClick={() => setSelectedTool(2)}>
+                                        <div className="color-box" style={{ background: PREVIEW_BG, borderColor: '#222' }}></div>
+                                        배경 색상(bg)
+                                    </div>
+                                </div>
+                                <div className="tool-row">
+                                    <div className={`tool-btn ${selectedTool === 0 ? 'active' : ''}`} onClick={() => setSelectedTool(0)}>
+                                        지우개
+                                    </div>
+                                    <div className="tool-btn" style={{ background: '#ff6b6b', borderColor: '#ee5253' }} onClick={clearGrid}>
+                                        🗑️ 전체 지우기
+                                    </div>
+                                </div>
+                                
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '15px' }}>
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', fontSize: '14px' }}>
+                                        <input type="checkbox" checked={showGridLines} onChange={(e) => setShowGridLines(e.target.checked)} style={{ width: '18px', height: '18px' }} />
+                                        그리드 선 보이기
+                                    </label>
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', fontSize: '14px' }}>
+                                        <input type="checkbox" checked={showCenterGuide} onChange={(e) => setShowCenterGuide(e.target.checked)} style={{ width: '18px', height: '18px' }} />
+                                        알/아기 크기 가이드 (10x10) 보이기
+                                    </label>
+                                </div>
+                            </div>
+
+                            <div className="panel">
+                                <div className="panel-title">게임 내 실제 크기 미리보기 (24x24)</div>
+                                <div className="preview-box">
+                                    <svg width="48" height="48" viewBox="0 0 24 24" style={{ shapeRendering: 'crispEdges' }}>
+                                        <g fill={PREVIEW_PX}>
+                                            {grid.map((row, y) => row.map((cell, x) => {
+                                                if (cell === 1) return <rect key={`px-${x}-${y}`} x={x} y={y} width="1" height="1" />;
+                                                if (cell === 2) return <rect key={`bg-${x}-${y}`} x={x} y={y} width="1" height="1" fill={PREVIEW_BG} />;
+                                                return null;
+                                            }))}
+                                        </g>
+                                    </svg>
+                                </div>
+                                <p style={{ fontSize: '11px', textAlign: 'center', margin: 0, opacity: 0.7 }}>시간대 테마에 따라 색상은 게임 내에서 자동으로 바뀝니다.</p>
+                            </div>
+
+                            <div className="panel">
+                                <div className="panel-title">생성된 리액트(React) 코드</div>
+                                <textarea readOnly value={generatedCode}></textarea>
+                                <button className="btn-copy" onClick={copyToClipboard}>📋 코드 복사하기</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
